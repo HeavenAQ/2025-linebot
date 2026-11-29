@@ -26,7 +26,10 @@ from badminton_analysis.ml.smash.experts import (
     observed_features,
     transfer_intervals,
 )
-from badminton_analysis.ml.smash.coaching import build_checkpoint_evidence
+from badminton_analysis.ml.smash.coaching import (
+    build_checkpoint_evidence,
+    rotation_review_reporting,
+)
 from badminton_analysis.ml.smash.experts import (
     aggregate,
     checkpoint_index_map,
@@ -43,6 +46,7 @@ from badminton_analysis.ml.motion.view import (
 )
 from badminton_analysis.ml.smash.checkpoints import (
     CurrentSmashCalibration,
+    SCORING_METHOD,
     LEGACY_MAXIMA,
     MAXIMA,
     score_source_evidence,
@@ -263,32 +267,37 @@ class CurrentSmashScorer:
             calibration=self.calibration,
             fps=fps,
             endpoint_acceleration=peak,
+            mirrored=str(handedness) == "left",
         )
         # Grade the full evidence first, then crop presentation at the selected endpoint.
         render_end = int(result["selected_endpoint"])
         if not start <= peak <= render_end < len(full):
             raise ValueError("Scored smash endpoint falls outside the render window")
-        displacement = transport_corrected_by_student_displacement(
-            np.zeros_like(full, dtype=np.float32), full, full_c
-        )[:, 0].astype(float)
-        tail = displayed[-1] + (displacement[end + 1 :] - displacement[end])[:, None]
-        extended = np.concatenate((displayed, tail))
-        render_pixels = np.concatenate(
-            (np.repeat(displayed[:1], start, axis=0), extended)
-        )[: render_end + 1]
         checkpoint_frames = {
             key: int(value["anchor"]) for key, value in intervals.items()
         }
         checkpoint_frames["follow_through"] = result["selected_endpoint"]
         checkpoint_frames["wrist_flick"] = int(source_phases[2])
+        # LIFF replays the scored intervals and seeks to their original anchors.
+        # Keep that evidence even when only the detected skeleton is available.
+        render_start = min(
+            start, *(int(interval["start"]) for interval in intervals.values())
+        )
+        render_end = max(render_end, *checkpoint_frames.values())
+        source_indices = np.arange(render_start, render_end + 1)
+        render_pixels = displayed[
+            np.clip(source_indices - start, 0, len(displayed) - 1)
+        ]
         evidence = build_checkpoint_evidence(
             intervals=intervals,
-            window_start=0,
+            window_start=render_start,
             window_end=render_end,
             initial_frame=start,
             balance_anchor=result["balance_anchor"],
             selected_endpoint=result["selected_endpoint"],
             balance_measurement=result["evidence"]["arm_balance"],
+            rotation_measurement=result["evidence"]["body_rotation"]["excess_rotation"],
+            sideways_measurement=result["evidence"]["body_rotation"]["standard"],
         )
         criteria = [
             dict(
@@ -306,6 +315,23 @@ class CurrentSmashScorer:
                 baseline["criteria"], result["points"], MAXIMA, strict=True
             )
         ]
+        review_diagnostics = rotation_review_reporting(
+            result["evidence"]["body_rotation"]["excess_rotation"], criteria
+        )
+        sideways = result["evidence"]["body_rotation"]["standard"]
+        upper = sideways["upper"]
+        review_diagnostics.update(
+            smash_sideways_base_assessed=float(sideways["base"]["available"]),
+            smash_sideways_upper_assessed=float(upper["status"] != "unassessed"),
+            smash_sideways_upper_held=float(upper["status"] == "timing"),
+            smash_sideways_upper_deducted=float(upper["status"] == "deducted"),
+            smash_sideways_base_points=sideways["base_points"],
+            smash_sideways_points=sideways["points"],
+            smash_sideways_penalty=sideways["penalty"],
+        )
+        for key in ("ratio", "nominal_ratio"):
+            if upper[key] is not None:
+                review_diagnostics[f"smash_sideways_{key}"] = upper[key]
         score = dict(
             criteria=criteria,
             total_score=result["total"],
@@ -314,14 +340,15 @@ class CurrentSmashScorer:
             references=baseline.get("references", []),
             trajectory_diagnostics=baseline.get("trajectory_diagnostics", {}),
             score_reference_policy="frozen_expert_checkpoint_calibration",
-            score_method="smash_local_checkpoint_graph_geometry_v20260913",
+            score_method=SCORING_METHOD,
             checkpoint_evidence=evidence,
             checkpoint_source_frames=checkpoint_frames,
             checkpoint_measurements=result["evidence"],
+            criterion_diagnostics=review_diagnostics,
             generation_window=list(window),
             scorer_contract=self.contract["version"],
         )
-        return score, render_pixels.astype(np.float32), (0, peak, render_end)
+        return score, render_pixels.astype(np.float32), (render_start, peak, render_end)
 
 
 def _score_smash_correction(
@@ -497,4 +524,3 @@ class LegacySmashScorer(SkillScorer):
 
 def create_scorer(definition, *, current_scorer=True, **config):
     return (SmashScorer if current_scorer else LegacySmashScorer)(definition, **config)
-

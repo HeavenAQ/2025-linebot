@@ -9,6 +9,8 @@ from typing import Any
 
 from openai import OpenAI
 
+from api.smash_deductions import DetailedSmashAnalysis, apply_deductions, fallback_deductions, missing
+
 from badminton_analysis.prompts import prompt
 from badminton_analysis.ml.coaching_feedback import (
     RawSkillFeedbackAnalysis,
@@ -332,7 +334,9 @@ class CoachingGenerator:
         spec: SkillCorrectionSpec,
         correction_grade: dict[str, Any],
     ) -> dict[str, Any]:
-        if self._is_good_performance(correction_grade):
+        detailed = spec.slug == "smash" and correction_grade.get("checkpoint_evidence") is not None
+        names = {rule.id: rule.name_zh_tw for rule in spec.rules}
+        if self._is_good_performance(correction_grade) and not (detailed and missing(correction_grade["criteria"])):
             payload = self._good_performance_payload(spec, correction_grade)
             (working_dir / "feedback.json").write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -369,6 +373,8 @@ class CoachingGenerator:
         )
         if "checkpoint_evidence" in correction_grade:
             context["checkpoint_evidence"] = correction_grade["checkpoint_evidence"]
+        if detailed:
+            context["explain_deducted_criteria"] = [r["rule_reference"] for r in missing(correction_grade["criteria"])]
         request_input = build_response_input(context, samples, spec)
         attempt_input = request_input
         response = None
@@ -383,24 +389,25 @@ class CoachingGenerator:
                     instructions=system_instructions(spec),
                     input=attempt_input,  # type: ignore[arg-type]
                     text_format=(
-                        RawSmashEvidenceAnalysis
+                        DetailedSmashAnalysis if detailed else RawSmashEvidenceAnalysis
                         if correction_grade.get("checkpoint_evidence") is not None
                         else RawSkillFeedbackAnalysis
                     ),
                     reasoning={"effort": "medium"},
-                    max_output_tokens=2200,
+                    max_output_tokens=4200 if detailed else 2200,
                     store=False,
                 )
                 parsed = response.output_parsed
                 if parsed is None:
                     raise ValueError("OpenAI response did not contain parsed coaching")
-                analysis = self._normalize_analysis(
-                    parsed.model_dump(),
+                candidate = self._normalize_analysis(
+                    parsed.model_dump(exclude={"deductions"}) if detailed else parsed.model_dump(),
                     spec=spec,
                     correction_grade=correction_grade,
                     phase_indices=tuple(int(value) for value in phase_indices),
                     samples=samples,
                 )
+                analysis = apply_deductions(candidate, correction_grade, parsed.deductions, names) if detailed else candidate
                 break
             except Exception as exc:  # OpenAI and schema errors share this boundary.
                 last_error = exc
@@ -444,6 +451,8 @@ class CoachingGenerator:
                 phase_indices=tuple(int(value) for value in phase_indices),
                 samples=samples,
             )
+            if detailed:
+                apply_deductions(analysis, correction_grade, fallback_deductions(correction_grade), names)
             response_id = ""
             source = "deterministic_fallback"
         else:

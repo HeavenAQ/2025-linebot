@@ -1182,6 +1182,19 @@ export default function VideoComparison({ playback, onMediaError }: VideoCompari
           )}
         </div>
 
+        {!onExpertAxis && playback.overall_feedback.trim() && (
+          <details className="mt-4 border-t border-border pt-4">
+            <summary className="cursor-pointer text-sm font-semibold">
+              這次的得分與練習建議
+            </summary>
+            <div className="mt-3 space-y-3 text-sm leading-6">
+              {playback.overall_feedback.split(/\n+/).filter(Boolean).map((line, index) => (
+                <p key={index}>{line}</p>
+              ))}
+            </div>
+          </details>
+        )}
+
         {/* Every correction as a full, tappable entry. The caption shows one at
             a time while playing; this is where a student reads them all without
             scrubbing the timeline to find each one. */}

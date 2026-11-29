@@ -609,7 +609,7 @@ class SkeletonAnalysisPipeline:
                 "generation_window"
             ]
             correction_grade["overlay_padding_policy"] = (
-                "No generated skeleton before coverage; after coverage the final local pose is held for display only."
+                "The clip starts at the first motion or checkpoint. Outside generated coverage only the detected skeleton is shown."
             )
         render_correction_video(
             tracking=tracking,

@@ -272,22 +272,20 @@ class CurrentSmashScorer:
         render_end = int(result["selected_endpoint"])
         if not start <= peak <= render_end < len(full):
             raise ValueError("Scored smash endpoint falls outside the render window")
-        displacement = transport_corrected_by_student_displacement(
-            np.zeros_like(full, dtype=np.float32), full, full_c
-        )[:, 0].astype(float)
-        tail = displayed[-1] + (displacement[end + 1 :] - displacement[end])[:, None]
-        extended = np.concatenate((displayed, tail))
-        render_pixels = np.concatenate(
-            (np.repeat(displayed[:1], start, axis=0), extended)
-        )[: render_end + 1]
         checkpoint_frames = {
             key: int(value["anchor"]) for key, value in intervals.items()
         }
         checkpoint_frames["follow_through"] = result["selected_endpoint"]
         checkpoint_frames["wrist_flick"] = int(source_phases[2])
+        # LIFF replays the scored intervals and seeks to their original anchors.
+        # Keep that evidence even when only the detected skeleton is available.
+        render_start = min(start, *(int(interval["start"]) for interval in intervals.values()))
+        render_end = max(render_end, *checkpoint_frames.values())
+        source_indices = np.arange(render_start, render_end + 1)
+        render_pixels = displayed[np.clip(source_indices - start, 0, len(displayed) - 1)]
         evidence = build_checkpoint_evidence(
             intervals=intervals,
-            window_start=0,
+            window_start=render_start,
             window_end=render_end,
             initial_frame=start,
             balance_anchor=result["balance_anchor"],
@@ -330,7 +328,7 @@ class CurrentSmashScorer:
             generation_window=list(window),
             scorer_contract=self.contract["version"],
         )
-        return score, render_pixels.astype(np.float32), (0, peak, render_end)
+        return score, render_pixels.astype(np.float32), (render_start, peak, render_end)
 
 
 def _score_smash_correction(

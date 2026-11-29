@@ -270,7 +270,8 @@ def test_renderer_does_not_transform_scored_pixels(monkeypatch, tmp_path, select
     np.testing.assert_array_equal(np.array(drawn[1::2]), q[: selected_end + 1])
 
 
-def test_checkpoint_ranges_remain_on_cropped_unpaused_source_clock():
+@pytest.mark.parametrize("first", [0, 7])
+def test_checkpoint_ranges_remain_on_cropped_unpaused_source_clock(first):
     spec = get_skill_spec(Skill.SMASH)
     frames = dict(zip((r.id for r in spec.rules), [12, 30, 34, 51, 52, 110]))
     evidence = {
@@ -284,15 +285,16 @@ def test_checkpoint_ranges_remain_on_cropped_unpaused_source_clock():
         source_phase_frames=[10, 35, 52, 75, 90],
         normalized_sequence_length=64,
         source_sequence_length=130,
-        analysis_window_start_frame=0,
+        analysis_window_start_frame=first,
         analysis_window_end_frame=110,
         fps=30,
         checkpoint_source_frames=frames,
         checkpoint_evidence=evidence,
     )
     for marker in phases:
+        assert marker.timestamp_seconds * 30 + first == pytest.approx(frames[marker.id])
         expected = evidence[marker.id]["source_interval"]
-        assert marker.start_seconds == pytest.approx(expected[0] / 30)
-        assert marker.end_seconds == pytest.approx(expected[1] / 30)
+        assert marker.start_seconds == pytest.approx((expected[0] - first) / 30)
+        assert marker.end_seconds == pytest.approx((expected[1] - first) / 30)
     assert phases[-1].normalized_position == 1
-    assert phases[-1].timestamp_seconds == pytest.approx(110 / 30)
+    assert phases[-1].timestamp_seconds == pytest.approx((110 - first) / 30)

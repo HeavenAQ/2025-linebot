@@ -126,14 +126,14 @@ def verify(research, models, device, regenerate=False, cache_directory=None):
                 )
                 np.testing.assert_array_equal(generated.corrected_pixels, pixels)
                 assert generated.window == window
-            overlay_error = float(
-                np.max(np.abs(pixels[z["source_indices"]] - z["corrected_pixels"]))
-            )
-            assert window == (
-                0,
-                row["analysis_window"][1],
-                len(z["source_skeleton_2d"]) - 1,
-            )
+            first, peak, last = window
+            frames = z["source_indices"]
+            visible = (first <= frames) & (frames <= last)
+            pixel_error = pixels[frames[visible] - first] - z["corrected_pixels"][visible]
+            overlay_error = float(np.max(np.abs(pixel_error)))
+            assert first <= row["analysis_window"][0]
+            assert peak == row["analysis_window"][1]
+            assert all(first <= frame <= last for frame in score["checkpoint_source_frames"].values())
             assert score["checkpoint_source_frames"]["wrist_flick"] == int(
                 z["source_phase_indices"][2]
             )

@@ -49,9 +49,9 @@ def score(pose, confidence=None, prior_rotation=0):
     )
 
 
-def test_already_set_stance_earns_bounded_partial_credit():
+def test_static_stance_has_diagnostics_but_does_not_bypass_reviewed_turn_rule():
     result = score(stance_pose())
-    assert result["points"][1] == pytest.approx(10)
+    assert result["points"][1] == pytest.approx(0)
     evidence = result["evidence"]["body_rotation"]["sustained_stance"]
     assert evidence["source_interval"][1] < 22
     assert result["points"][4] == pytest.approx(7.5)
@@ -60,7 +60,7 @@ def test_already_set_stance_earns_bounded_partial_credit():
 def test_partial_stance_does_not_reduce_existing_credit_with_unassessed_turn():
     pose = stance_pose()
     confidence = np.ones((len(pose), 17))
-    confidence[0, 16] = 0.1
+    confidence[0, [11, 16]] = 0.1
     result = score(pose, confidence, prior_rotation=8)
     assert result["points"][1] == pytest.approx(16)
     assert result["evidence"]["body_rotation"]["sustained_stance"]["credit"] == 0.5
@@ -75,9 +75,12 @@ def test_partial_stance_keeps_a_higher_legacy_fallback_score():
         pose[i, 6] = [0, -1.05] + axis
     pose[23:, [5, 6], 0] *= 0.4
     confidence = np.ones((len(pose), 17))
-    confidence[0, 16] = 0.1
+    confidence[0, [11, 16]] = 0.1
     result = score(pose, confidence)
-    assert result["evidence"]["body_rotation"]["fallback"] == "legacy_directional_span"
+    assert (
+        result["evidence"]["body_rotation"]["previous_rule"]["fallback"]
+        == "legacy_directional_span"
+    )
     assert result["points"][1] > 10
 
 
@@ -100,7 +103,7 @@ def test_partial_stance_requires_sustained_pre_contact_torso_and_base(missing):
     else:
         pose[:, 12, 0] = pose[:, 11, 0] + 0.01
     result = score(pose, confidence)
-    assert result["points"][1] == pytest.approx(0)
+    assert result["points"][1] == pytest.approx(20 / 3 if missing == "brief" else 0)
     assert result["points"][4] == pytest.approx(7.5)
     if missing in ("confidence", "profile"):
         assert not result["evidence"]["body_rotation"]["sustained_stance"]["available"]
@@ -110,12 +113,12 @@ def test_short_missing_stretch_leaves_finite_stance_diagnostics():
     pose = stance_pose()
     pose[8:10, 5] = np.nan
     result = score(pose)
-    assert result["points"][1] == pytest.approx(10)
+    assert result["points"][1] == pytest.approx(0)
     json.dumps(result["evidence"]["body_rotation"]["sustained_stance"], allow_nan=False)
 
 
 @pytest.mark.parametrize("transform", ["mirror", "roll", "translate", "scale"])
-def test_already_set_stance_credit_survives_camera_transforms(transform):
+def test_static_stance_does_not_earn_turn_credit_under_camera_transforms(transform):
     pose = stance_pose()
     if transform == "mirror":
         pose[..., 0] *= -1
@@ -129,4 +132,4 @@ def test_already_set_stance_credit_survives_camera_transforms(transform):
         pose += [450, 800]
     else:
         pose *= 230
-    assert score(pose)["points"][1] == pytest.approx(10)
+    assert score(pose)["points"][1] == pytest.approx(0)

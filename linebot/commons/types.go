@@ -16,10 +16,12 @@ type GradingOutcome struct {
 // SkillScore is one graded attempt flattened out of a portfolio entry, so the
 // grades can be reported and prompted on without carrying the whole Work.
 type SkillScore struct {
-	Date        string          `json:"date" firestore:"date"`
-	TotalGrade  float64         `json:"total_grade" firestore:"total_grade"`
-	ScoreStatus string          `json:"score_status" firestore:"score_status"`
-	Details     []GradingDetail `json:"grading_details" firestore:"grading_details"`
+	Date        string             `json:"date" firestore:"date"`
+	TotalGrade  float64            `json:"total_grade" firestore:"total_grade"`
+	ScoreStatus string             `json:"score_status" firestore:"score_status"`
+	Details     []GradingDetail    `json:"grading_details" firestore:"grading_details"`
+	AINote      string             `json:"ai_note,omitempty" firestore:"ai_note,omitempty"`
+	Diagnostics map[string]float64 `json:"diagnostics,omitempty" firestore:"diagnostics,omitempty"`
 }
 
 // SkillHistory is one skill's recent graded attempts, newest first. It is what

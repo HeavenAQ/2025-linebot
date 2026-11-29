@@ -183,26 +183,11 @@ func (app *App) chatAnalysisAnswer(ctx context.Context, job db.AnalysisJob, work
 		}
 	}
 
-	var prompt strings.Builder
-	prompt.WriteString(prompts.Text("upload_result_header") + "\n")
-	prompt.WriteString(fmt.Sprintf("日期：%s\n總分：%.1f\n", job.WorkDate, work.GradingOutcome.TotalGrade))
-	for _, detail := range work.GradingOutcome.GradingDetails {
-		prompt.WriteString(fmt.Sprintf("- %s：%.1f/%.1f\n", detail.Description, detail.Grade, detail.Maximum))
-	}
-	prompt.WriteString("\n" + prompts.Text("upload_result_note") + "\n\n")
-	if question := strings.TrimSpace(job.Question); question != "" {
-		prompt.WriteString(question)
-	} else {
-		prompt.WriteString(prompts.Text("upload_default_question"))
-	}
+	message := chatAnalysisPrompt(job, work)
 
-	scores, err := app.FirestoreClient.GetRecentSkillScores(job.UserID, job.Skill, coachingScoreLimit)
-	if err != nil {
-		app.Logger.Warn.Printf("chat analysis scores job=%s: %v", job.ID, err)
-	}
 	started := time.Now()
 	answer, err := app.GPTClient.CoachWithTools(
-		ctx, turns, prompt.String(), db.SkillStrToEnum(job.Skill).ChnString(), scores,
+		ctx, turns, message, db.SkillStrToEnum(job.Skill).ChnString(), nil,
 		app.CoachingTools(job.UserID),
 		func(record gpt.ToolCallRecord) {
 			app.Logger.Info.Printf("[chat.tool] job=%s tool=%s args=%s took=%.2fs",
@@ -211,6 +196,27 @@ func (app *App) chatAnalysisAnswer(ctx context.Context, job db.AnalysisJob, work
 	)
 	app.Logger.Info.Printf("[chat.analysis] job=%s answered in %s", job.ID, time.Since(started))
 	return answer, err
+}
+
+func chatAnalysisPrompt(job db.AnalysisJob, work db.Work) string {
+	var prompt strings.Builder
+	prompt.WriteString(prompts.Text("upload_result_header") + "\n")
+	prompt.WriteString(fmt.Sprintf("日期：%s\n總分：%.1f\n", job.WorkDate, work.GradingOutcome.TotalGrade))
+	for _, detail := range work.GradingOutcome.GradingDetails {
+		prompt.WriteString(fmt.Sprintf("- %s：%.1f/%.1f（少 %.2f 分）\n", detail.Description, detail.Grade, detail.Maximum, detail.Maximum-detail.Grade))
+	}
+	if feedback := gpt.StoredAttemptFeedback(work.AINote, work.Diagnostics); feedback != "" {
+		prompt.WriteString("\n" + feedback + "\n\n")
+	} else {
+		prompt.WriteString("\n" + prompts.Text("upload_result_note") + "\n\n")
+	}
+	if question := strings.TrimSpace(job.Question); question != "" {
+		prompt.WriteString(question)
+	} else {
+		prompt.WriteString(prompts.Text("upload_default_question"))
+	}
+
+	return prompt.String()
 }
 
 // storageBucketFrom keeps the bucket of a stored object, so a variant's own

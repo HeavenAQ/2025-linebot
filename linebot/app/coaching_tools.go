@@ -9,6 +9,7 @@ import (
 
 	"github.com/HeavenAQ/nstc-linebot-2025/api/db"
 	"github.com/HeavenAQ/nstc-linebot-2025/api/gpt"
+	"github.com/HeavenAQ/nstc-linebot-2025/commons"
 )
 
 // skillEnum lists the strokes a tool may be asked about. Anything else is
@@ -111,14 +112,15 @@ func (app *App) CoachingTools(userID string) []gpt.Tool {
 					return encode(map[string]any{"error": "no attempt with that date", "skill": args.Skill})
 				}
 				return encode(map[string]any{
-					"skill":            args.Skill,
-					"date":             args.Date,
-					"total_grade":      work.GradingOutcome.TotalGrade,
-					"criteria":         work.GradingOutcome.GradingDetails,
-					"coaching_cues":    work.CoachingCues,
-					"overall_feedback": work.AINote,
-					"expert":           work.Expert.DisplayName,
-					"handedness":       work.Handedness,
+					"skill":               args.Skill,
+					"date":                args.Date,
+					"total_grade":         work.GradingOutcome.TotalGrade,
+					"criteria":            work.GradingOutcome.GradingDetails,
+					"coaching_cues":       work.CoachingCues,
+					"overall_feedback":    work.AINote,
+					"scoring_diagnostics": commons.SidewaysScoringDiagnostics(work.Diagnostics),
+					"expert":              work.Expert.DisplayName,
+					"handedness":          work.Handedness,
 				})
 			},
 		},

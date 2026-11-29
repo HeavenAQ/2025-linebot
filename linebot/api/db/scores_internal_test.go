@@ -119,3 +119,18 @@ func TestLearningHistoryIsEmptyForANewLearner(t *testing.T) {
 
 	require.Empty(t, learningHistory(&UserData{}, 5))
 }
+
+func TestRecentSkillScoresRetainsEachUpdatedAttemptFeedback(t *testing.T) {
+	t.Parallel()
+	newer := work(79.37, "graded")
+	newer.AINote = "轉體超限少0.63分；預備少1分。"
+	newer.Diagnostics = map[string]float64{"smash_sideways_penalty": 0.63, "latency_pose_seconds": 21}
+	older := work(74, "graded")
+	older.AINote = "另一支影片的平衡回饋。"
+	scores := RecentSkillScores(&UserData{Portfolio: Portfolios{Smash: map[string]Work{"2026-11-16-10-00": older, "2026-11-17-10-00": newer}}}, " SMASH ", 5)
+	require.Equal(t, newer.AINote, scores[0].AINote)
+	require.Equal(t, older.AINote, scores[1].AINote)
+	require.Equal(t, map[string]float64{"smash_sideways_penalty": 0.63}, scores[0].Diagnostics)
+	scores[0].Diagnostics["smash_sideways_penalty"] = 99
+	require.Equal(t, 0.63, newer.Diagnostics["smash_sideways_penalty"])
+}

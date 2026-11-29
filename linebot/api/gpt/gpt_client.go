@@ -144,6 +144,7 @@ func (client *Client) CoachWithTools(
 		input.WriteString(fmt.Sprintf("[本次討論的動作] %s\n", skillChn))
 	}
 	writeScores(&input, scores)
+	writeStoredScoreFeedback(&input, scores)
 	if input.Len() > 0 {
 		input.WriteString("\n\n")
 	}

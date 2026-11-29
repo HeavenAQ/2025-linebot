@@ -16,7 +16,11 @@ func (client *FirestoreClient) GetRecentSkillScores(userID, skill string, limit 
 	if err != nil {
 		return nil, err
 	}
-	return recentSkillScores(user.Portfolio.GetSkillPortfolio(strings.ToLower(strings.TrimSpace(skill))), limit), nil
+	return RecentSkillScores(user, skill, limit), nil
+}
+
+func RecentSkillScores(user *UserData, skill string, limit int) []commons.SkillScore {
+	return recentSkillScores(user.Portfolio.GetSkillPortfolio(strings.ToLower(strings.TrimSpace(skill))), limit)
 }
 
 // SkillOrder is the order skills are reported in, so a learner's history reads
@@ -62,6 +66,8 @@ func recentSkillScores(portfolio map[string]Work, limit int) []commons.SkillScor
 			TotalGrade:  work.GradingOutcome.TotalGrade,
 			ScoreStatus: work.GradingOutcome.ScoreStatus,
 			Details:     work.GradingOutcome.GradingDetails,
+			AINote:      strings.TrimSpace(work.AINote),
+			Diagnostics: commons.SidewaysScoringDiagnostics(work.Diagnostics),
 		})
 	}
 

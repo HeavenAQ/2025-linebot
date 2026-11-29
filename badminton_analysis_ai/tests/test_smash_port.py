@@ -40,7 +40,7 @@ def test_left_canonicalization_swaps_labels_without_reflection():
 
 @pytest.mark.parametrize(
     "fallback, turn_degrees, expected",
-    [(False, -35, 20), (False, 35, 0), (True, -35, 20)],
+    [(False, -35, 20), (False, 35, 20 / 3), (True, -35, 20)],
 )
 def test_smash_turn_scores_match_for_mirrored_handedness(
     monkeypatch, fallback, turn_degrees, expected
@@ -98,7 +98,9 @@ def test_smash_turn_scores_match_for_mirrored_handedness(
     )
     scorer.historical_heads = lambda *args: (baseline, np.full(6, 5.0))
     monkeypatch.setattr(scorer_module, "observed_cost", lambda *args: None)
-    monkeypatch.setattr(scorer_module, "align_contacts", lambda *args: (None, None, None))
+    monkeypatch.setattr(
+        scorer_module, "align_contacts", lambda *args: (None, None, None)
+    )
     monkeypatch.setattr(scorer_module, "transfer_intervals", lambda *args: intervals)
     monkeypatch.setattr(
         scorer_module,
@@ -145,9 +147,9 @@ def test_smash_turn_scores_match_for_mirrored_handedness(
     assert right_turn == pytest.approx(expected)
     assert left["criteria"][1]["score"] == pytest.approx(right_turn)
     if fallback:
-        assert left["checkpoint_measurements"]["body_rotation"]["fallback"] == (
-            "legacy_directional_span"
-        )
+        assert left["checkpoint_measurements"]["body_rotation"]["previous_rule"][
+            "fallback"
+        ] == ("legacy_directional_span")
 
 
 def test_bbox_ema_leaves_joint_vectors_intact_and_transport_happens_after():
@@ -270,7 +272,8 @@ def test_renderer_does_not_transform_scored_pixels(monkeypatch, tmp_path, select
     np.testing.assert_array_equal(np.array(drawn[1::2]), q[: selected_end + 1])
 
 
-def test_checkpoint_ranges_remain_on_cropped_unpaused_source_clock():
+@pytest.mark.parametrize("first", [0, 7])
+def test_checkpoint_ranges_remain_on_cropped_unpaused_source_clock(first):
     spec = get_skill_spec(Skill.SMASH)
     frames = dict(zip((r.id for r in spec.rules), [12, 30, 34, 51, 52, 110]))
     evidence = {
@@ -284,15 +287,16 @@ def test_checkpoint_ranges_remain_on_cropped_unpaused_source_clock():
         source_phase_frames=[10, 35, 52, 75, 90],
         normalized_sequence_length=64,
         source_sequence_length=130,
-        analysis_window_start_frame=0,
+        analysis_window_start_frame=first,
         analysis_window_end_frame=110,
         fps=30,
         checkpoint_source_frames=frames,
         checkpoint_evidence=evidence,
     )
     for marker in phases:
+        assert marker.timestamp_seconds * 30 + first == pytest.approx(frames[marker.id])
         expected = evidence[marker.id]["source_interval"]
-        assert marker.start_seconds == pytest.approx(expected[0] / 30)
-        assert marker.end_seconds == pytest.approx(expected[1] / 30)
+        assert marker.start_seconds == pytest.approx((expected[0] - first) / 30)
+        assert marker.end_seconds == pytest.approx((expected[1] - first) / 30)
     assert phases[-1].normalized_position == 1
-    assert phases[-1].timestamp_seconds == pytest.approx(110 / 30)
+    assert phases[-1].timestamp_seconds == pytest.approx((110 - first) / 30)

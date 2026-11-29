@@ -13,6 +13,10 @@ MAXIMA = np.array([5, 20, 5, 20, 30, 20.0])
 
 LEGACY_MAXIMA = np.array([10, 10, 20, 20, 20, 20.0])
 
+SCORING_METHOD = "smash_checkpoint_sideways_mean_upper_v20261130"
+SIDEWAYS_BOUNDS = {"shoulder": 40.0, "stance": 60.0, "relative": 35.0}
+SIDEWAYS_BOUNDARY_VARIANTS = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1))
+
 
 CRITERIA = (
     "preparation",
@@ -263,9 +267,30 @@ def score_source_evidence(
         evidence["body_rotation"].update(
             available=True, credit=stance["credit"], present=True
         )
-    evidence["body_rotation"]["excess_rotation"] = excess_rotation_evidence(
-        p, c, initial, balance_anchor, contact
+    previous_rotation = evidence["body_rotation"]
+    sideways = score_sideways_source(
+        poses=p,
+        confidence=c,
+        frames=np.arange(len(p)),
+        start=initial,
+        end=balance_anchor,
+        contact=contact,
+        full=calibration.rotation_full,
+        previous=float(points[1]),
+        mirrored=mirrored,
+        fps=fps,
     )
+    points[1] = sideways["points"]
+    evidence["body_rotation"] = dict(
+        sideways["base"],
+        standard=sideways,
+        sustained_stance=stance,
+        excess_rotation=excess_rotation_evidence(
+            p, c, initial, balance_anchor, contact
+        ),
+    )
+    if not sideways["base"]["available"]:
+        evidence["body_rotation"]["previous_rule"] = previous_rotation
     interval = intervals["preparation"]
     try:
         if interval["end"] >= contact:
@@ -451,6 +476,244 @@ def combined_features(poses, confidence, handedness="right"):
     return amount, traces, quality
 
 
+def sideway_evidence(p, c, start, end, contact, full, mirrored=False):
+    """Grade the visible pre-contact turn on the calibrated source window."""
+    if not (0 <= start <= end < contact and end < len(p)) or end - start < 4:
+        return dict(available=False, reason="Insufficient pre-contact rotation window")
+    p, c = p[start : end + 1], c[start : end + 1]
+    direction = -1 if mirrored else 1
+    try:
+        shoulder = axis_angles(p, c, (5, 6))
+    except ValueError as exc:
+        return dict(available=False, reason=str(exc))
+    traces = {"shoulder": (-direction * shoulder, full[1])}
+    missing = {}
+    try:
+        ankle, _ = angle_trace(p, c)
+        traces["stance"] = (ankle, full[0])
+    except ValueError as exc:
+        missing["stance"] = str(exc)
+    try:
+        hip = axis_angles(p, c, (11, 12))
+        traces["shoulder_relative_to_hips"] = (direction * (hip - shoulder), full[2])
+    except ValueError as exc:
+        missing["shoulder_relative_to_hips"] = str(exc)
+    if len(traces) < 2:
+        return dict(
+            available=False,
+            reason="Shoulder turn lacks supporting stance or hip evidence",
+            missing=missing,
+        )
+    angles = np.column_stack([trace for trace, _ in traces.values()])
+    opening = np.maximum(angles - np.median(angles[:3], axis=0), 0)
+    windows = np.lib.stride_tricks.sliding_window_view(opening, 3, axis=0)
+    amounts = np.median(windows, axis=-1)
+    references = np.array([target for _, target in traces.values()])
+    credits = np.clip(amounts / references, 0.0, 1.0)
+    scores = credits.mean(axis=1)
+    best = int(np.argmax(scores))
+    return dict(
+        available=True,
+        event_start=int(start + best),
+        event_end=int(start + best + 2),
+        degrees=dict(zip(traces, amounts[best].tolist(), strict=True)),
+        component_credit=dict(zip(traces, credits[best].tolist(), strict=True)),
+        credit=float(scores[best]),
+        missing=missing,
+    )
+
+
+def _sideways_upper_window(points, confidence, left_handed):
+    if len(points) < 5:
+        return None
+    sign = -1 if left_handed else 1
+    try:
+        shoulders = axis_angles(points, confidence, (5, 6))
+    except ValueError:
+        return None
+    signals = {"shoulder": -sign * shoulders}
+    try:
+        signals["stance"] = angle_trace(points, confidence)[0]
+    except ValueError:
+        pass
+    try:
+        hips = axis_angles(points, confidence, (11, 12))
+        signals["relative"] = sign * (hips - shoulders)
+    except ValueError:
+        pass
+    if len(signals) == 1:
+        return None
+
+    turns = {}
+    for key, series in signals.items():
+        opening = np.maximum(0, series - np.median(series[:3]))
+        turns[key] = np.median(
+            np.lib.stride_tricks.sliding_window_view(opening, 3), axis=1
+        )
+    support = np.maximum.reduce(
+        [turns[name] / SIDEWAYS_BOUNDS[name] for name in turns if name != "shoulder"]
+    )
+    ratios = np.minimum(turns["shoulder"] / SIDEWAYS_BOUNDS["shoulder"], support)
+    torso = np.linalg.norm(
+        points[:, [5, 6]].mean(axis=1) - points[:, [11, 12]].mean(axis=1), axis=1
+    )
+    shoulder_width = np.linalg.norm(points[:, 5] - points[:, 6], axis=1)
+    visible = (
+        (confidence[:, [5, 6, 11, 12]].min(axis=1) >= 0.5)
+        & (shoulder_width >= 0.2 * torso)
+        & (torso > 0)
+    )
+    reliable = visible[:3].all() & np.lib.stride_tricks.sliding_window_view(
+        visible, 3
+    ).all(axis=1)
+    safe_ratios = np.where(reliable, ratios, 0)
+    peak = (
+        int(np.argmax(safe_ratios))
+        if np.any(safe_ratios > 0)
+        else int(np.argmax(ratios))
+    )
+    return {
+        "ratio": float(safe_ratios.max()),
+        "raw_ratio": float(ratios.max()),
+        "offset": peak + 1,
+        "peaks": {k: float(v.max()) for k, v in turns.items()},
+        "simultaneous": {k: float(v[peak]) for k, v in turns.items()},
+    }
+
+
+def score_sideways_source(
+    *,
+    poses,
+    confidence,
+    frames,
+    start,
+    end,
+    contact,
+    full,
+    previous,
+    mirrored=False,
+    clock_verified=True,
+    fps=30.0,
+):
+    """Score canonical COCO17 source frames without changing the source clock.
+
+    Left-handed input has its anatomical labels swapped by canonical_source;
+    mirrored records the physical hand without reflecting coordinates again.
+    previous is the previously awarded sideways score on the 20-point scale.
+    """
+    p, c = np.asarray(poses, float), np.asarray(confidence, float)
+    frames, full = np.asarray(frames), np.asarray(full, float)
+    if (
+        p.ndim != 3
+        or p.shape[1:] != (17, 2)
+        or c.shape != p.shape[:2]
+        or frames.shape != (len(p),)
+        or not len(frames)
+        or not np.issubdtype(frames.dtype, np.integer)
+        or frames[0] < 0
+        or np.any(np.diff(frames) != 1)
+        or full.shape != (3,)
+        or not np.isfinite(full).all()
+        or np.any(full <= 0)
+        or not np.isfinite(previous)
+        or not 0 <= previous <= 20
+        or fps != 30.0
+        or any(not isinstance(v, (int, np.integer)) for v in (start, end, contact))
+    ):
+        raise ValueError(
+            "Contiguous 30fps canonical source poses and bounded prior required"
+        )
+    first = int(frames[0])
+    unknown = dict(
+        status="unassessed",
+        ratio=None,
+        reason="tracking",
+        peaks={},
+        simultaneous={},
+        peak_frame=None,
+        nominal_ratio=None,
+        checks=0,
+    )
+    valid_clock = clock_verified and 0 <= start < end < contact
+
+    def measure(a, b):
+        if a < first or b > frames[-1]:
+            return None
+        selection = slice(a - first, b - first + 1)
+        return _sideways_upper_window(p[selection], c[selection], mirrored)
+
+    if not valid_clock:
+        base = dict(available=False, reason="Unverified pre-contact source clock")
+        upper = dict(unknown, reason="clock")
+    else:
+        base = sideway_evidence(
+            p, c, start - first, end - first, contact - first, full, mirrored
+        )
+        if base["available"]:
+            base["event_start"] += first
+            base["event_end"] += first
+        window = measure(start, end)
+        if window is None:
+            upper = unknown
+        else:
+            upper = dict(
+                status="within",
+                ratio=window["ratio"],
+                reason="",
+                peaks=window["peaks"],
+                simultaneous=window["simultaneous"],
+                peak_frame=int(start + window["offset"]),
+                nominal_ratio=window["raw_ratio"],
+                checks=0,
+            )
+            if window["raw_ratio"] > 1:
+                if window["ratio"] <= 1:
+                    upper.update(status="timing", reason="foreshortening")
+                else:
+                    ratios = [window["ratio"]]
+                    for da, db in SIDEWAYS_BOUNDARY_VARIANTS:
+                        a, b = start + da, end + db
+                        if a < 0 or b >= contact or b - a < 4:
+                            continue
+                        alternate = measure(a, b)
+                        upper["checks"] += 1
+                        if alternate is None:
+                            upper.update(
+                                status="timing", reason="boundary_tracking", ratio=None
+                            )
+                            break
+                        ratios.append(alternate["ratio"])
+                    else:
+                        conservative = min(ratios)
+                        upper.update(
+                            status="deducted" if conservative > 1 else "timing",
+                            ratio=conservative,
+                            reason="" if conservative > 1 else "boundary",
+                        )
+    earned = 20 * base["credit"] if base["available"] else float(previous)
+    if not base["available"]:
+        upper.update(status="unassessed", reason="original_side_measurement")
+    points = earned / upper["ratio"] if upper["status"] == "deducted" else earned
+    return dict(
+        version=SCORING_METHOD,
+        source_interval=[int(start), int(end)],
+        contact_frame=int(contact),
+        fps=float(fps),
+        mirrored=bool(mirrored),
+        coordinate_convention="racket_side_canonical_coco17",
+        full_targets=dict(
+            zip(("stance", "shoulder", "relative"), full.tolist(), strict=True)
+        ),
+        bounds=dict(SIDEWAYS_BOUNDS),
+        base=base,
+        upper=upper,
+        base_points=float(earned),
+        points=float(points),
+        penalty=float(earned - points),
+        fallback=None if base["available"] else "previous_awarded_points",
+    )
+
+
 def rotation_credit(amount, lower, full, hard_presence=True):
     amount, lower, full = (np.asarray(x, float) for x in (amount, lower, full))
     if (
@@ -579,9 +842,7 @@ def sustained_stance_evidence(
     """Recognize a sustained oblique torso over a staggered base before release."""
     p, c = np.asarray(poses, float), np.asarray(confidence, float)
     if not 0 <= start <= end < contact < len(p) or end - start < 11:
-        return dict(
-            available=False, reason="Insufficient pre-contact stance coverage"
-        )
+        return dict(available=False, reason="Insufficient pre-contact stance coverage")
     p, c = p[start : end + 1], c[start : end + 1]
     pelvis = p[:, [11, 12]].mean(1)
     spine = p[:, [5, 6]].mean(1) - pelvis
@@ -604,9 +865,7 @@ def sustained_stance_evidence(
             available=False, reason="Insufficient reliable torso and base observations"
         )
     # The pelvis axis removes image roll and lean from both projected depth cues.
-    hip_slope = np.divide(
-        along[:, 1], across[:, 1], out=np.zeros(len(p)), where=valid
-    )
+    hip_slope = np.divide(along[:, 1], across[:, 1], out=np.zeros(len(p)), where=valid)
     depth = (along - across * hip_slope[:, None]) / np.maximum(scale, 1e-8)[:, None]
     shoulder, ankle = depth[:, 0], depth[:, 2]
     oblique = valid & (shoulder * ankle < 0)
@@ -624,9 +883,7 @@ def sustained_stance_evidence(
         )
     strength = np.minimum(base_depth / 0.18, shoulder_depth / 0.06)
     strength[~supported] = 0
-    strengths = np.lib.stride_tricks.sliding_window_view(
-        np.clip(strength, 0, 1), 12
-    )
+    strengths = np.lib.stride_tricks.sliding_window_view(np.clip(strength, 0, 1), 12)
     credit = np.quantile(strengths, 0.2, axis=1)
     credit[~enough] = 0
     best = int(np.argmax(credit))

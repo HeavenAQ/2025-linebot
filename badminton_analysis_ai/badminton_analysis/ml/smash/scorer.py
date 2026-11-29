@@ -46,6 +46,7 @@ from badminton_analysis.ml.motion.view import (
 )
 from badminton_analysis.ml.smash.checkpoints import (
     CurrentSmashCalibration,
+    SCORING_METHOD,
     LEGACY_MAXIMA,
     MAXIMA,
     score_source_evidence,
@@ -279,10 +280,14 @@ class CurrentSmashScorer:
         checkpoint_frames["wrist_flick"] = int(source_phases[2])
         # LIFF replays the scored intervals and seeks to their original anchors.
         # Keep that evidence even when only the detected skeleton is available.
-        render_start = min(start, *(int(interval["start"]) for interval in intervals.values()))
+        render_start = min(
+            start, *(int(interval["start"]) for interval in intervals.values())
+        )
         render_end = max(render_end, *checkpoint_frames.values())
         source_indices = np.arange(render_start, render_end + 1)
-        render_pixels = displayed[np.clip(source_indices - start, 0, len(displayed) - 1)]
+        render_pixels = displayed[
+            np.clip(source_indices - start, 0, len(displayed) - 1)
+        ]
         evidence = build_checkpoint_evidence(
             intervals=intervals,
             window_start=render_start,
@@ -292,6 +297,7 @@ class CurrentSmashScorer:
             selected_endpoint=result["selected_endpoint"],
             balance_measurement=result["evidence"]["arm_balance"],
             rotation_measurement=result["evidence"]["body_rotation"]["excess_rotation"],
+            sideways_measurement=result["evidence"]["body_rotation"]["standard"],
         )
         criteria = [
             dict(
@@ -312,6 +318,20 @@ class CurrentSmashScorer:
         review_diagnostics = rotation_review_reporting(
             result["evidence"]["body_rotation"]["excess_rotation"], criteria
         )
+        sideways = result["evidence"]["body_rotation"]["standard"]
+        upper = sideways["upper"]
+        review_diagnostics.update(
+            smash_sideways_base_assessed=float(sideways["base"]["available"]),
+            smash_sideways_upper_assessed=float(upper["status"] != "unassessed"),
+            smash_sideways_upper_held=float(upper["status"] == "timing"),
+            smash_sideways_upper_deducted=float(upper["status"] == "deducted"),
+            smash_sideways_base_points=sideways["base_points"],
+            smash_sideways_points=sideways["points"],
+            smash_sideways_penalty=sideways["penalty"],
+        )
+        for key in ("ratio", "nominal_ratio"):
+            if upper[key] is not None:
+                review_diagnostics[f"smash_sideways_{key}"] = upper[key]
         score = dict(
             criteria=criteria,
             total_score=result["total"],
@@ -320,7 +340,7 @@ class CurrentSmashScorer:
             references=baseline.get("references", []),
             trajectory_diagnostics=baseline.get("trajectory_diagnostics", {}),
             score_reference_policy="frozen_expert_checkpoint_calibration",
-            score_method="smash_local_checkpoint_graph_geometry_v20260913",
+            score_method=SCORING_METHOD,
             checkpoint_evidence=evidence,
             checkpoint_source_frames=checkpoint_frames,
             checkpoint_measurements=result["evidence"],
@@ -504,4 +524,3 @@ class LegacySmashScorer(SkillScorer):
 
 def create_scorer(definition, *, current_scorer=True, **config):
     return (SmashScorer if current_scorer else LegacySmashScorer)(definition, **config)
-

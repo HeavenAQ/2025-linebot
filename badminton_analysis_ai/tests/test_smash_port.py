@@ -40,7 +40,7 @@ def test_left_canonicalization_swaps_labels_without_reflection():
 
 @pytest.mark.parametrize(
     "fallback, turn_degrees, expected",
-    [(False, -35, 20), (False, 35, 0), (True, -35, 20)],
+    [(False, -35, 20), (False, 35, 20 / 3), (True, -35, 20)],
 )
 def test_smash_turn_scores_match_for_mirrored_handedness(
     monkeypatch, fallback, turn_degrees, expected
@@ -98,7 +98,9 @@ def test_smash_turn_scores_match_for_mirrored_handedness(
     )
     scorer.historical_heads = lambda *args: (baseline, np.full(6, 5.0))
     monkeypatch.setattr(scorer_module, "observed_cost", lambda *args: None)
-    monkeypatch.setattr(scorer_module, "align_contacts", lambda *args: (None, None, None))
+    monkeypatch.setattr(
+        scorer_module, "align_contacts", lambda *args: (None, None, None)
+    )
     monkeypatch.setattr(scorer_module, "transfer_intervals", lambda *args: intervals)
     monkeypatch.setattr(
         scorer_module,
@@ -145,9 +147,9 @@ def test_smash_turn_scores_match_for_mirrored_handedness(
     assert right_turn == pytest.approx(expected)
     assert left["criteria"][1]["score"] == pytest.approx(right_turn)
     if fallback:
-        assert left["checkpoint_measurements"]["body_rotation"]["fallback"] == (
-            "legacy_directional_span"
-        )
+        assert left["checkpoint_measurements"]["body_rotation"]["previous_rule"][
+            "fallback"
+        ] == ("legacy_directional_span")
 
 
 def test_bbox_ema_leaves_joint_vectors_intact_and_transport_happens_after():

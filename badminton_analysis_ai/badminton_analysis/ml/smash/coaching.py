@@ -4,6 +4,7 @@ from typing import Any
 
 from badminton_analysis.ml.coaching_feedback import criterion_evidence_frames
 from badminton_analysis.prompts import prompt
+from badminton_analysis.ml.smash.checkpoints import SCORING_METHOD
 
 
 CRITERIA = (
@@ -52,6 +53,7 @@ def build_checkpoint_evidence(
     selected_endpoint: int,
     balance_measurement: dict[str, Any],
     rotation_measurement: dict[str, Any] | None = None,
+    sideways_measurement: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not 0 <= window_start <= window_end or set(intervals) != set(CRITERIA):
         raise ValueError("ordered source window and six scoring intervals required")
@@ -66,6 +68,13 @@ def build_checkpoint_evidence(
         if start > end:
             raise ValueError(f"unordered scoring interval: {reference}")
         requested = {start, end}
+        if sideways_measurement and reference == "body_rotation":
+            base = sideways_measurement["base"]
+            if base["available"]:
+                requested.update(range(base["event_start"], base["event_end"] + 1))
+            peak = sideways_measurement["upper"]["peak_frame"]
+            if peak is not None:
+                requested.update((peak - 1, peak, peak + 1))
         rotation_frames = []
         if rotation_measurement and reference in ROTATION_REVIEW_PHASES:
             rotation_phase, _ = ROTATION_REVIEW_PHASES[reference]
@@ -104,6 +113,8 @@ def build_checkpoint_evidence(
             "missing_requested_source_frames": sorted(requested - set(available)),
             "sampling": "scored boundaries, midpoint/anchor, and exact sustained balance event",
         }
+        if sideways_measurement and reference == "body_rotation":
+            result[reference]["sideways_scoring"] = sideways_measurement
         if rotation_frames:
             result[reference]["possible_excess_rotation"] = {
                 "phase": rotation_phase,
@@ -153,7 +164,10 @@ def score_warning():
 
 def describe_scoring(diagnostics, status, method):
     """(score status, method text) the coach is told the grade came from."""
-    if diagnostics.get("scorer") == "smash_local_checkpoint_graph_geometry_v20260913":
+    if diagnostics.get("scorer") in {
+        "smash_local_checkpoint_graph_geometry_v20260913",
+        SCORING_METHOD,
+    }:
         return "frozen_checkpoint_calibration", prompt("smash/score_method")
     return status, method
 

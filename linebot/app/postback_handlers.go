@@ -221,16 +221,7 @@ func (app *App) handleChattingWithGPT(event *linebot.Event, rawData string, user
 			return
 		}
 
-		// The coach answers "how am I doing" from the learner's actual grades,
-		// not from the conversation alone. A lookup failure is not worth
-		// refusing the question over -- the reply is simply less specific.
-		scores, err := app.FirestoreClient.GetRecentSkillScores(
-			user.ID, session.Skill, coachingScoreLimit,
-		)
-		if err != nil {
-			app.Logger.Warn.Printf("failed to load scores for coaching: %v", err)
-			scores = nil
-		}
+		scores := db.RecentSkillScores(user, session.Skill, coachingScoreLimit)
 
 		// Send the standalone query through the skill conversation.
 		// The coach reads the same history the rewrite did: Firestore is the
